@@ -45,6 +45,7 @@ from ips_report import (
 )
 import atm_average_report as atm_avg
 import daily_success_rate as dsr
+import monthly_counts as mc
 
 import product_mapping as pm
 
@@ -54,6 +55,7 @@ st.session_state.setdefault("mode_key", "pos_decline")
 st.session_state.setdefault("snap_page", False)
 st.session_state.setdefault("daily_rate_result", None)
 st.session_state.setdefault("daily_rate_issues", {})
+st.session_state.setdefault("monthly_counts_result", None)
 
 _PALETTES = {
     "dark": {
@@ -1261,6 +1263,8 @@ MODE_CARDS = [
      "desc": "Average ATM success rate from daily reports", "type": "type-green", "badge": "badge-green"},
     {"key": "daily_rate", "name": "POS & ATM Rate", "icon": "📊",
      "desc": "Daily POS and ATM success rates side by side", "type": "type-violet", "badge": "badge-purple"},
+    {"key": "monthly_counts", "name": "General Counts", "icon": "📅",
+     "desc": "Daily & monthly IPS, ATM, POS & QR counts", "type": "type-cyan", "badge": "badge-blue"},
 ]
 mode_keys_map = {c["name"]: c["key"] for c in MODE_CARDS}
 mode_colors = {c["name"]: c["badge"] for c in MODE_CARDS}
@@ -1295,6 +1299,7 @@ for i, card in enumerate(MODE_CARDS):
             st.session_state.daily_result = None
             st.session_state.daily_rate_result = None
             st.session_state.daily_rate_issues = {}
+            st.session_state.monthly_counts_result = None
             gc.collect()
 
 if st.session_state.mode_key is None:
@@ -2083,7 +2088,90 @@ if mode_key == "daily_rate":
     st.stop()
 
 
-if mode_key not in ("ips", "daily_rate"):
+# ── General Counts Extractor (monthly_counts mode) ───────────────────────────
+if mode_key == "monthly_counts":
+    st.markdown(f'<span class="badge {mode_color}">GENERAL COUNTS</span>', unsafe_allow_html=True)
+    st.markdown('</div>', unsafe_allow_html=True)
+
+    st.markdown(
+        '<div class="card"><div class="card-head"><div class="card-icon icon-blue">2</div>'
+        '<div><p class="card-title">Upload Monthly Compiled Report(s)</p>'
+        '<p class="card-sub">Upload one or more compiled daily/monthly workbooks '
+        '(such as <b>September_Successful_Financial_and_Decline_Transaction_Report_30.xlsx</b>). '
+        'The module extracts each day&rsquo;s and month&rsquo;s general counts (Successful, Declined, Total) '
+        'for <b>IPS</b>, <b>ATM</b>, <b>POS</b>, and <b>QR</b> into a downloadable Excel file.</p></div></div>',
+        unsafe_allow_html=True,
+    )
+
+    mc_files = st.file_uploader(
+        "Upload compiled monthly workbook(s)",
+        type=["xlsx"],
+        accept_multiple_files=True,
+        label_visibility="collapsed",
+        key="monthly_counts_files",
+    )
+
+    if not mc_files:
+        st.info("Upload one or more compiled monthly .xlsx workbooks to extract daily & monthly counts.")
+        st.markdown('</div>', unsafe_allow_html=True)
+        st.stop()
+
+    if st.button("Extract Daily & Monthly Counts", use_container_width=True, key="mc_extract_btn"):
+        with st.spinner("Extracting daily & monthly counts..."):
+            try:
+                payloads = [(f.name, f.getvalue()) for f in mc_files]
+                st.session_state.monthly_counts_result = mc.extract_monthly_counts(payloads)
+            except ValueError as exc:
+                st.session_state.monthly_counts_result = None
+                st.error(str(exc))
+            except Exception as exc:  # noqa: BLE001
+                st.session_state.monthly_counts_result = None
+                st.error(f"Unexpected error while extracting counts: {exc}")
+            gc.collect()
+
+    mc_report = st.session_state.monthly_counts_result
+    if mc_report is None:
+        st.markdown('</div>', unsafe_allow_html=True)
+        st.stop()
+
+    if mc_report.warnings:
+        with st.expander(f"Warnings ({len(mc_report.warnings)})", expanded=False):
+            for w in mc_report.warnings:
+                st.warning(w)
+
+    monthly_df = mc.build_monthly_summary_dataframe(mc_report)
+    daily_df = mc.build_daily_counts_dataframe(mc_report)
+
+    c1, c2, c3, c4, c5 = st.columns(5)
+    c1.metric("Days Extracted", len(mc_report.days))
+    c2.metric("IPS Total", f"{sum(d.channels['IPS'].total for d in mc_report.days):,}")
+    c3.metric("ATM Total", f"{sum(d.channels['ATM'].total for d in mc_report.days):,}")
+    c4.metric("POS Total", f"{sum(d.channels['POS'].total for d in mc_report.days):,}")
+    c5.metric("QR Total", f"{sum(d.channels['QR'].total for d in mc_report.days):,}")
+
+    tab_mon, tab_day = st.tabs(["Monthly Summary", "Daily Counts"])
+    with tab_mon:
+        st.dataframe(monthly_df, use_container_width=True, hide_index=True)
+    with tab_day:
+        st.dataframe(daily_df, use_container_width=True, hide_index=True, height=420)
+
+    mc_excel_bytes = mc.build_monthly_counts_excel(mc_report)
+    st.download_button(
+        label="Download General Counts Excel",
+        data=mc_excel_bytes,
+        file_name=mc.report_filename(mc_report),
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        use_container_width=True,
+        key="mc_dl_excel",
+    )
+    del mc_excel_bytes
+    gc.collect()
+
+    st.markdown('</div>', unsafe_allow_html=True)
+    st.stop()
+
+
+if mode_key not in ("ips", "daily_rate", "monthly_counts"):
     mode = MODES[mode_key]
 
     st.markdown(f'<span class="badge {mode_color}">{mode.label}</span>', unsafe_allow_html=True)
